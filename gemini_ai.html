@@ -87,6 +87,9 @@
         .markdown-body strong {
             font-weight: 700;
         }
+        .markdown-body em {
+            font-style: italic;
+        }
 
         /* 語音錄音時的擴散波紋動畫 */
         @keyframes ping-slow {
@@ -260,10 +263,16 @@
                         選擇 Gemini 模型
                     </label>
                     <select id="model-select" class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-800 focus:outline-none focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all">
-                        <option value="gemini-2.0-flash" selected>gemini-2.0-flash（推薦 / 快速免費）</option>
-                        <option value="gemini-2.5-flash">gemini-2.5-flash（新世代高效模型）</option>
-                        <option value="gemini-1.5-flash">gemini-1.5-flash（穩定輕量模型）</option>
+                        <option value="gemini-3.8-flash" selected>gemini-3.8-flash（推薦 / 最新快速免費）</option>
+                        <option value="gemini-2.5-flash">gemini-2.5-flash（穩定高效模型）</option>
+                        <option value="gemini-2.5-pro">gemini-2.5-pro（進階推理模型）</option>
+                        <option value="__custom__">自訂模型名稱...</option>
                     </select>
+                    <!-- 自訂模型名稱輸入框（選擇「自訂模型名稱...」時顯示） -->
+                    <div id="custom-model-wrapper" class="hidden mt-2.5">
+                        <input id="custom-model-input" type="text" placeholder="請輸入模型 ID，例如：gemini-3.8-pro" class="w-full px-3.5 py-2 bg-white border border-blue-300 rounded-xl text-sm text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all">
+                        <p class="text-[11px] text-slate-500 mt-1">請輸入 Google AI Studio 支援的完整模型 ID。</p>
+                    </div>
                 </div>
 
                 <!-- 連線測試區與燈號狀態 -->
@@ -305,12 +314,25 @@
             // ===== 1. 狀態與 DOM 元素初始化 =====
             const STORAGE_KEY_API = 'gemini_chat_api_key';
             const STORAGE_KEY_MODEL = 'gemini_chat_model';
+            const STORAGE_KEY_CUSTOM_MODEL = 'gemini_chat_custom_model';
             const STORAGE_KEY_STATUS = 'gemini_chat_connection_status';
+
+            const DEFAULT_MODEL = 'gemini-3.8-flash';
+            const PRESET_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'];
+
+            // 讀取先前儲存的模型，若為已停用的舊模型則自動切換為預設新模型
+            let savedModel = localStorage.getItem(STORAGE_KEY_MODEL) || DEFAULT_MODEL;
+            if (savedModel === 'gemini-2.0-flash' || savedModel === 'gemini-1.5-flash') {
+                savedModel = DEFAULT_MODEL;
+                localStorage.setItem(STORAGE_KEY_MODEL, savedModel);
+                localStorage.setItem(STORAGE_KEY_STATUS, 'idle');
+            }
 
             // 應用程式狀態
             const state = {
                 apiKey: localStorage.getItem(STORAGE_KEY_API) || '',
-                model: localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-2.0-flash',
+                model: savedModel,
+                customModel: localStorage.getItem(STORAGE_KEY_CUSTOM_MODEL) || '',
                 // 狀態可為: 'idle' (灰), 'testing' (黃), 'connected' (綠), 'error' (紅)
                 connectionStatus: localStorage.getItem(STORAGE_KEY_STATUS) || 'idle',
                 // 完整對話歷史紀錄，符合 Gemini API contents 格式
@@ -347,15 +369,27 @@
                 eyeOpenIcon: document.getElementById('eye-open-icon'),
                 eyeClosedIcon: document.getElementById('eye-closed-icon'),
                 modelSelect: document.getElementById('model-select'),
+                customModelWrapper: document.getElementById('custom-model-wrapper'),
+                customModelInput: document.getElementById('custom-model-input'),
                 testConnectionBtn: document.getElementById('test-connection-btn'),
                 modalStatusDot: document.getElementById('modal-status-dot'),
                 modalStatusTitle: document.getElementById('modal-status-title'),
                 modalStatusDetail: document.getElementById('modal-status-detail'),
             };
 
+            // 取得目前在 Modal 中選擇的實際模型 ID
+            function getSelectedModelId() {
+                if (el.modelSelect.value === '__custom__') {
+                    return el.customModelInput.value.trim();
+                }
+                return el.modelSelect.value;
+            }
+
             // ===== 2. 燈號與狀態提示更新函式 =====
             function updateStatusUI(status, detailMessage = '') {
                 state.connectionStatus = status;
+
+                const currentModelLabel = state.model || DEFAULT_MODEL;
 
                 // 預設灰色（未設定/未測試）
                 let dotColor = 'bg-slate-400';
@@ -377,7 +411,7 @@
                     ringColor = 'ring-emerald-200';
                     headerTitle = '已連線成功';
                     modalTitle = '連線成功！';
-                    modalDetail = detailMessage || `已成功連線至模型 ${el.modelSelect.value || state.model}，可以開始對話。`;
+                    modalDetail = detailMessage || `已成功連線至模型 ${getSelectedModelId() || currentModelLabel}，可以開始對話。`;
                 } else if (status === 'error') {
                     dotColor = 'bg-rose-500';
                     ringColor = 'ring-rose-200';
@@ -392,7 +426,7 @@
 
                 // 更新左上角模型名稱標籤
                 if (state.apiKey) {
-                    el.headerModelLabel.textContent = `目前模型：${state.model}`;
+                    el.headerModelLabel.textContent = `目前模型：${currentModelLabel}`;
                 } else {
                     el.headerModelLabel.textContent = '尚未設定 API Key';
                 }
@@ -431,9 +465,30 @@
             el.toastClose.addEventListener('click', () => el.toastBanner.classList.add('hidden'));
 
             // ===== 3. 設定視窗 (Modal) 邏輯 =====
+            function syncModelSelectUI() {
+                if (PRESET_MODELS.includes(state.model)) {
+                    el.modelSelect.value = state.model;
+                    el.customModelWrapper.classList.add('hidden');
+                } else {
+                    el.modelSelect.value = '__custom__';
+                    el.customModelInput.value = state.model || state.customModel;
+                    el.customModelWrapper.classList.remove('hidden');
+                }
+            }
+
+            el.modelSelect.addEventListener('change', () => {
+                if (el.modelSelect.value === '__custom__') {
+                    el.customModelWrapper.classList.remove('hidden');
+                    el.customModelInput.value = state.customModel || '';
+                    el.customModelInput.focus();
+                } else {
+                    el.customModelWrapper.classList.add('hidden');
+                }
+            });
+
             function openSettingsModal() {
                 el.apiKeyInput.value = state.apiKey;
-                el.modelSelect.value = state.model;
+                syncModelSelectUI();
                 // 重置密碼欄位為隱藏狀態
                 el.apiKeyInput.type = 'password';
                 el.eyeOpenIcon.classList.remove('hidden');
@@ -467,10 +522,14 @@
             // 實際呼叫 Google Gemini REST API 進行連線測試
             el.testConnectionBtn.addEventListener('click', async () => {
                 const key = el.apiKeyInput.value.trim();
-                const model = el.modelSelect.value;
+                const model = getSelectedModelId();
 
                 if (!key) {
                     updateStatusUI('error', '請先輸入 API Key 再進行連線測試。');
+                    return;
+                }
+                if (!model) {
+                    updateStatusUI('error', '請先輸入自訂模型名稱再進行連線測試。');
                     return;
                 }
 
@@ -483,7 +542,7 @@
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
-                            contents: [{ parts: [{ text: '請只回覆「OK」兩個字' }] }]
+                            contents: [{ parts: [{ text: 'Hi' }] }]
                         })
                     });
 
@@ -497,6 +556,10 @@
                     // 測試成功：儲存並顯示綠色燈號
                     state.apiKey = key;
                     state.model = model;
+                    if (el.modelSelect.value === '__custom__') {
+                        state.customModel = model;
+                        localStorage.setItem(STORAGE_KEY_CUSTOM_MODEL, model);
+                    }
                     localStorage.setItem(STORAGE_KEY_API, key);
                     localStorage.setItem(STORAGE_KEY_MODEL, model);
                     localStorage.setItem(STORAGE_KEY_STATUS, 'connected');
@@ -512,11 +575,22 @@
             // 儲存設定按鈕
             el.saveSettingsBtn.addEventListener('click', () => {
                 const newKey = el.apiKeyInput.value.trim();
-                const newModel = el.modelSelect.value;
+                const newModel = getSelectedModelId();
+
+                if (!newModel) {
+                    updateStatusUI('error', '請輸入有效的自訂模型名稱。');
+                    el.customModelInput.focus();
+                    return;
+                }
 
                 const isKeyOrModelChanged = newKey !== state.apiKey || newModel !== state.model;
                 state.apiKey = newKey;
                 state.model = newModel;
+
+                if (el.modelSelect.value === '__custom__') {
+                    state.customModel = newModel;
+                    localStorage.setItem(STORAGE_KEY_CUSTOM_MODEL, newModel);
+                }
 
                 localStorage.setItem(STORAGE_KEY_API, newKey);
                 localStorage.setItem(STORAGE_KEY_MODEL, newModel);
@@ -561,8 +635,9 @@
                 // 行內程式碼 `code`
                 processed = processed.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
 
-                // 粗體 **text**
+                // 粗體 **text** 與 斜體 *text*
                 processed = processed.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+                processed = processed.replace(/(^|[^\*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
 
                 // 處理清單與段落換行
                 const lines = processed.split('\n');
